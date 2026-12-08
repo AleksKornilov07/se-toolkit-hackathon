@@ -28,6 +28,22 @@ PriceTracker automatically monitors prices 24/7 and sends Telegram notifications
 
 ## Features
 
+### Price parser checks
+
+The HTML parser preserves Amazon cents, reads machine-readable `content` and
+`data-price` attributes, and handles common decimal/thousands separators. It
+rejects nonpositive amounts, ranges and discount text instead of recording them
+as a current price. These are offline checks with synthetic HTML, not a claim
+that every live store page is supported:
+
+```bash
+python -m pip install httpx==0.27.0 beautifulsoup4==4.12.3
+python -m unittest discover -s tests -v
+```
+
+Currency symbols are accepted while parsing an amount; this change does not
+implement end-to-end currency conversion or fix existing currency storage.
+
 ### Implemented ✅
 - **Product Tracking** — Add products by URL, automatic price parsing
 - **Price History** — Interactive charts showing price changes over time

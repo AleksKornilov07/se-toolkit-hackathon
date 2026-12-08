@@ -1,7 +1,8 @@
 import httpx
 from bs4 import BeautifulSoup
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Optional
+import re
 
 
 async def fetch_price(url: str, store: str) -> Optional[Decimal]:
@@ -28,10 +29,19 @@ async def fetch_price(url: str, store: str) -> Optional[Decimal]:
 
 def parse_amazon_price(html: str) -> Optional[Decimal]:
     soup = BeautifulSoup(html, "html.parser")
-    price_elem = soup.find("span", class_="a-price-whole")
+    for container in soup.select('.a-price'):
+        accessible = container.select_one('.a-offscreen')
+        if accessible:
+            price = _amount(accessible.get_text(' ', strip=True))
+            if price is not None:
+                return price
+        whole = container.select_one('.a-price-whole')
+        fraction = container.select_one('.a-price-fraction')
+        if whole and fraction:
+            return _amount(whole.get_text(strip=True).rstrip('.,') + '.' + fraction.get_text(strip=True))
+    price_elem = soup.select_one('.a-price-whole')
     if price_elem:
-        text = price_elem.get_text().strip().replace("$", "").replace(",", "")
-        return Decimal(text)
+        return _amount(price_elem.get_text(strip=True))
     return None
 
 
@@ -39,8 +49,7 @@ def parse_bestbuy_price(html: str) -> Optional[Decimal]:
     soup = BeautifulSoup(html, "html.parser")
     price_elem = soup.find("span", class_="priceView-hero-price")
     if price_elem:
-        text = price_elem.get_text().strip().replace("$", "").replace(",", "")
-        return Decimal(text.split()[0])
+        return _amount(price_elem.get_text(' ', strip=True))
     return None
 
 
@@ -56,13 +65,41 @@ def parse_generic_price(html: str) -> Optional[Decimal]:
     ]
 
     for pattern in price_patterns:
-        elem = soup.find(**pattern)
-        if elem:
-            text = elem.get_text().strip()
-            import re
-
-            match = re.search(r"[\d,]+\.?\d*", text)
-            if match:
-                return Decimal(match.group().replace(",", ""))
+        for elem in soup.find_all(**pattern):
+            text = elem.get('content') or elem.get('data-price') or elem.get_text(' ', strip=True)
+            price = _amount(text)
+            if price is not None:
+                return price
 
     return None
+
+
+def _amount(text: str) -> Optional[Decimal]:
+    """Parse one positive amount; ranges, discounts and unrelated text are not prices.
+
+    One/two trailing digits denote cents; groups of three denote thousands.
+    Currency symbols are accepted here, but currency storage remains unchanged.
+    """
+    text = text.strip().replace('\u00a0', ' ').replace('\u202f', ' ')
+    text = re.sub(r'^[$£€₽]\s*|\s*[$£€₽]$', '', text).strip()
+    if not re.fullmatch(r'\d[\d .,]*\d|\d', text):
+        return None
+    punctuation = [char for char in text if char in '.,']
+    decimal = None
+    if punctuation:
+        last = punctuation[-1]
+        tail = text.rsplit(last, 1)[1]
+        if len(tail) in (1, 2):
+            decimal = last
+        elif len(tail) != 3:
+            return None
+    whole, fraction = (text.rsplit(decimal, 1) if decimal else (text, None))
+    groups = re.split(r'[ .,]', whole)
+    if len(groups) > 1 and (not 1 <= len(groups[0]) <= 3 or any(len(g) != 3 for g in groups[1:])):
+        return None
+    normalized = ''.join(groups) + ('.' + fraction if fraction else '')
+    try:
+        amount = Decimal(normalized)
+    except InvalidOperation:
+        return None
+    return amount if amount.is_finite() and amount > 0 else None
